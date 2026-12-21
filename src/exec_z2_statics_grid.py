@@ -23,10 +23,18 @@ Stored per grid point: E, dE (last relative change of the mid-chain energy), swe
 smin (smallest kept Schmidt value at the mid bond, chi adequacy), wall time, converged flag,
 eig_nc (local eigsh calls that hit maxiter), rss_gb (peak resident memory of the worker so far,
 to decide how many runs fit in parallel), plus the mid-bond Schmidt values.
+Note: S_mid, smin and schmidt_mid are those of the last update of site L/2 + 1 in the DMRG: after an even
+number of half-sweeps the bond is L/2 | L/2, after an odd number it is the next one (L/2 + 1 | L/2 - 1).
+S_mid is in bits (log2, qs-mps). Use S_bonds of --save-obs (every bond, natural log) for entropies.
 
 Resumable: every column is saved after each point (col_XXX.npz + its last MPS); a restart
 continues where it stopped. With --save-states every point's MPS is also kept (large: about
 L * chi^2 * 2^N * 16 bytes per state, e.g. 1.3 GB for N = 6, L = 20, chi = 256).
+--save-obs stores instead obs_col_XXX_g_<g>.npz per point: electric field on all links, entropy at all
+bonds, dual magnetization, single-site RDMs, overlap with the previous g (z2_observables),
+and block_col_XXX_g_<g>.npz: the RDM of the 6 central sites in MPS form (130-200 MB for N = 6, chi = 256).
+--fast uses the structured real solver of z2_fast_dmrg (same results, about 20x faster for N = 4 and
+more for N = 6). On Apple M2 Ultra the total throughput saturates at about 8 workers.
 
 Usage (from src/):
   python exec_z2_statics_grid.py --N 4 --L 20 --chi 64 --R 0 2 4 6 8 10 --workers 6 --device marcos
@@ -70,6 +78,8 @@ def parse_args(argv=None):
     p.add_argument("--gmin", type=float, default=0.4)
     p.add_argument("--gmax", type=float, default=1.5)
     p.add_argument("--ng", type=int, default=23, help="number of g points")
+    p.add_argument("--zoom", type=float, nargs=3, default=None, metavar=("GMIN", "GMAX", "DG"),
+                   help="add a finer g grid in [GMIN, GMAX] with step DG to the uniform one")
     p.add_argument("--n-sweeps", type=int, default=12)
     p.add_argument("--conv-tol", type=float, default=1e-10)
     p.add_argument("--eig-tol", type=float, default=1e-10)
@@ -85,6 +95,9 @@ def parse_args(argv=None):
                    help="max warm restarts after a cold (product-state) start, to avoid false convergence")
     p.add_argument("--noise", type=float, default=1e-6, help="noise when enlarging the product state")
     p.add_argument("--save-states", action="store_true", help="keep the MPS of every grid point")
+    p.add_argument("--save-obs", action="store_true",
+                   help="store observables and RDMs of every grid point (z2_observables)")
+    p.add_argument("--fast", action="store_true", help="structured real DMRG solver (z2_fast_dmrg)")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--device", choices=list(ROOTS), default="marcos")
     p.add_argument("--project", default=None, help="overrides the device root")
@@ -98,6 +111,15 @@ def sectors(a):
     if a.bc == "obc":
         return [1]
     return [1, -1] if a.sector == "both" else [int(a.sector)]
+
+
+def g_grid(a):
+    """Descending g values: uniform grid, plus the points of --zoom."""
+    gs = np.round(np.linspace(a.gmax, a.gmin, a.ng), 10)           # row 0 = g_max
+    if a.zoom:
+        lo, hi, dg = a.zoom
+        gs = np.union1d(gs, np.round(np.linspace(lo, hi, int(round((hi - lo) / dg)) + 1), 10))[::-1]
+    return gs
 
 
 def y0(a):
@@ -127,7 +149,10 @@ def charges(a, R):
 
 
 def build_model(g, R, sector, a):
-    from qs_mps.mps_class import MPS
+    if a.fast:
+        from z2_fast_dmrg import FastZ2MPS as MPS
+    else:
+        from qs_mps.mps_class import MPS
     h = g if a.bc == "pbc" else 1.0 / g**2
     model = MPS(L=a.L, d=2**a.N, model="Z2_dual", chi=a.chi, h=h, bc=a.bc, cc="h")
     cx, cy = charges(a, R)
@@ -198,9 +223,21 @@ def save_npz(path, *args, **arrays):
     os.replace(tmp, path)
 
 
+def save_obs(d, j, g, R, sector, E, sites, prev, a):
+    """obs_col_*: light file; block_col_*: the 6 central sites as MPS tensors (up to 200 MB for chi = 256)"""
+    from z2_observables import observables
+    o = observables(build_model(g, R, sector, a), sites, sector, prev)
+    big = {k: o.pop(k) for k in [k for k in o if k.startswith("block_")]}
+    head = dict(g=g, R=R, sector=sector, E=E)
+    save_npz(f"{d}/block_col_{j:03d}_g_{g:.6f}.npz", **head, **big)
+    save_npz(f"{d}/obs_col_{j:03d}_g_{g:.6f}.npz", **head, block_start=big["block_start"], **o)
+
+
 def run_column(job):
     j, R, sector, gs, argv = job
     a = parse_args(argv)
+    from z2_fast_dmrg import robust_svd
+    robust_svd()                                      # gesdd failures are retried with gesvd
     d = out_dir(a)
     col_path = f"{d}/col_{j:03d}.npz"
     state_path = f"{d}/col_{j:03d}_last_state.npz"
@@ -235,6 +272,8 @@ def run_column(job):
         for kk in keys:
             rec[kk].append(info[kk])
         svals.append(np.asarray(sm))
+        if a.save_obs:
+            save_obs(d, j, g, R, sector, info["E"], s, prev, a)
         prev = s
         save_npz(state_path, *s)
         if a.save_states:
@@ -256,7 +295,7 @@ def main():
     a = parse_args()
     d = out_dir(a)
     os.makedirs(d, exist_ok=True)
-    gs = np.round(np.linspace(a.gmax, a.gmin, a.ng), 10)           # descending: row 0 = g_max
+    gs = g_grid(a)
     cols = [(R, s) for R in a.R for s in sectors(a)]
     meta = dict(vars(a), tag=make_tag(a), gs=gs.tolist(), row_order="descending",
                 columns=[dict(col=j, R=R, sector=s, cx=charges(a, R)[0], cy=charges(a, R)[1])
@@ -270,7 +309,7 @@ def main():
 
     order = a.cols if a.cols else list(range(len(cols)))
     jobs = [(j, cols[j][0], cols[j][1], gs, sys.argv[1:]) for j in order if 0 <= j < len(cols)]
-    print(f"── {make_tag(a)} ── {len(cols)} columns x {a.ng} g points, running {len(jobs)} columns, "
+    print(f"── {make_tag(a)} ── {len(cols)} columns x {len(gs)} g points, running {len(jobs)} columns, "
           f"{a.workers} workers → {d}", flush=True)
     t0, n_done = time.time(), 0
     with Pool(a.workers) as pool:
