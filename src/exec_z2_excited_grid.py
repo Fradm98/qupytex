@@ -41,6 +41,7 @@ def out_dir(a):
 
 def bond_entropies(sites):
     """natural-log entanglement entropy at every bond of an MPS (any gauge)"""
+    from z2_fast_dmrg import _svd
     s = [np.array(t) for t in sites]
     for i in range(len(s) - 1, 0, -1):                       # right-canonical
         l, d, r = s[i].shape
@@ -50,7 +51,7 @@ def bond_entropies(sites):
     out = []
     for i in range(len(s) - 1):
         l, d, r = s[i].shape
-        u, sv, vh = np.linalg.svd(s[i].reshape(l * d, r), full_matrices=False)
+        u, sv, vh = _svd(s[i].reshape(l * d, r), full_matrices=False)     # gesdd, retried with gesvd
         s[i + 1] = np.tensordot(np.diag(sv) @ vh, s[i + 1], axes=(1, 0))
         s[i] = u.reshape(l, d, -1)
         p = sv**2 / np.sum(sv**2)
