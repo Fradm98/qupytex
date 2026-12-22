@@ -18,7 +18,8 @@ plaquettes N L (a density).
 The full 6-column block (36 dual spins) is not used: its fidelity needs || M1^T M2 ||_* with M of size
 (d^6, chi_l chi_r), and chi_l chi_r reaches 2.5e4-6.5e4 for the Schmidt weight to stay below 1e-8-1e-10.
 
-    python exec_z2_rfs_scan.py block GRID_DIR OUT_DIR [workers]   # block-derived RDMs, resumable per R (slow)
+    python exec_z2_rfs_scan.py block GRID_DIR OUT_DIR [workers] [--rows-only]   # block-derived RDMs, resumable per R (slow)
+      --rows-only: only the N row RDMs; the patch slot is stored as NaN and its RFS is NaN
     python exec_z2_rfs_scan.py analyze GRID_DIR OUT_DIR           # fidelities, RFS, figures (fast)
 """
 import os
@@ -42,24 +43,25 @@ def columns(grid):
     return dict(sorted(out.items()))
 
 
-def block_spins(N):
+def block_spins(N, patch=True):
     sets = [[(c, n) for c in range(6)] for n in range(N)]                 # rows
-    sets.append([(c, n % N) for c in (2, 3) for n in (N - 1, 0, 1)])      # patch around the string row
+    if patch:
+        sets.append([(c, n % N) for c in (2, 3) for n in (N - 1, 0, 1)])  # patch around the string row
     return sets
 
 
 def block_job(job):
-    grid, out, R, j, gs, N = job
+    grid, out, R, j, gs, N, rows_only = job
     from z2_observables import block_rdm
     path = f"{out}/rdm_block_R{R:03d}.npz"
     if os.path.exists(path):
         return R, 0.0
     t = time.time()
-    rho = np.empty((len(gs), N + 1, 2**6, 2**6))
+    rho = np.full((len(gs), N + 1, 2**6, 2**6), np.nan)
     for i, g in enumerate(gs):
         with np.load(f"{grid}/block_col_{j:03d}_g_{g:.6f}.npz") as b:
             B = [b[f"block_{k}"] for k in range(6)]
-        for s, sp in enumerate(block_spins(N)):
+        for s, sp in enumerate(block_spins(N, patch=not rows_only)):
             rho[i, s] = block_rdm(B, N, sp)
     np.savez(path + ".tmp.npz", g=gs, rho=rho, names=np.array([f"row{n}" for n in range(N)] + ["patch"]))
     os.replace(path + ".tmp.npz", path)
@@ -106,7 +108,8 @@ def analyze(grid, out):
         if os.path.exists(p):
             z = np.load(p)
             rb = z["rho"]
-            Fb = np.array([[root_fidelity(rb[i, s], rb[i + 1, s]) for s in range(rb.shape[1])]
+            ok = [not np.isnan(rb[:, s]).any() for s in range(rb.shape[1])]   # patch slot is NaN in --rows-only files
+            Fb = np.array([[root_fidelity(rb[i, s], rb[i + 1, s]) if ok[s] else np.nan for s in range(rb.shape[1])]
                            for i in range(len(g) - 1)])
             blk.append(chi_from_pairs(Fb, dg))
             names = list(z["names"])
@@ -207,11 +210,13 @@ if __name__ == "__main__":
     stage, grid, out = sys.argv[1], sys.argv[2], sys.argv[3]
     os.makedirs(out, exist_ok=True)
     if stage == "block":
-        nw = int(sys.argv[4]) if len(sys.argv) > 4 else 4
+        rows_only = "--rows-only" in sys.argv
+        pos = [a for a in sys.argv[4:] if not a.startswith("--")]
+        nw = int(pos[0]) if pos else 4
         cols = columns(grid)
         with np.load(glob.glob(f"{grid}/obs_col_*.npz")[0]) as o:
             N = o["efield"].shape[0] // 2
-        jobs = [(grid, out, R, j, gs, N) for R, (j, gs) in cols.items()]
+        jobs = [(grid, out, R, j, gs, N, rows_only) for R, (j, gs) in cols.items()]
         t0 = time.time()
         with Pool(nw) as p:
             for R, t in p.imap_unordered(block_job, jobs):
