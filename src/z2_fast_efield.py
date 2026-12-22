@@ -4,7 +4,8 @@ z2_fast_efield.py
 Fast electric field of the Z2 gauge theory on every link of the direct lattice, from an MPS
 of the dual (ladder) model in qs-mps. Drop-in replacement for
     MPS.electric_field_Z2(E, cc=..., reduced=False, topological_sector=...)
-returning the same (2l [+1], 2L+1) array.
+returning the same (2l [+1], 2L+1) array, except the last vertical column on the cylinder: there the
+field is sector * prod(charges) * Z_f, consistent with the corrected MPO.
 
 Why it is faster
 ----------------
@@ -150,7 +151,8 @@ def electric_field_Z2_fast(model, E, cc="h", topological_sector=1, p=None, P=Non
                     E_v.append(coeff * one(mpo_site, z[ll]))
                 else:
                     coeff = np.prod(prod_rows[: ll + 1])
-                    E_v.append(coeff * topological_sector * one(mpo_site, z[ll] * z[l - 1]))
+                    # sector * prod(charges) * Z_f, as in the MPO since qs-mps 5bfcbed (before: Z_f Z_{l-1})
+                    E_v.append(coeff * topological_sector * one(mpo_site, z[ll]))
             E[1::2, (mpo_site + i) * 2] = E_v
         if bc == "obc":                                     # horizontal top and bottom
             for ll in [0, l - 1]:

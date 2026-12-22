@@ -4,7 +4,7 @@ z2_observables.py
 Everything the Z2 statics analysis needs from one ground state, small enough to keep for every
 grid point instead of the MPS (about 1.5 MB for N = 6, L = 30, against 1.8 GB for the chi = 256 state):
 
-  efield     (2N, 2L+1)     electric field on every link (string width), z2_fast_efield
+  efield     (2N, 2L+1)     (2N+1 rows for open boundaries) electric field on every link (string width), z2_fast_efield
   S_bonds    (L-1,)         entanglement entropy at every bond, natural log
   mz         (L, N)         <Z> of every dual spin (dual magnetization)
   rho_col    (L, d, d)      RDM of every single MPS site = one column of N dual spins, d = 2^N
@@ -155,7 +155,7 @@ def observables(model, sites, sector, prev=None, n_block=6):
     L, N = model.L, model.Z2.l
     model.sites = sites
     p, P = site_distributions(sites)
-    E = electric_field_Z2_fast(model, np.full((2 * N, 2 * L + 1), np.nan), cc="h",
+    E = electric_field_Z2_fast(model, np.full((2 * N + (model.bc == "obc"), 2 * L + 1), np.nan), cc="h",
                                topological_sector=sector, p=p, P=P)
     S, rho_col, _ = schmidt_and_rdms(sites, N, None, L // 2)
     z = np.array([_zdiag(n, N) for n in range(N)])

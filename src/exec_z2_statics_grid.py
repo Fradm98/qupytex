@@ -97,6 +97,8 @@ def parse_args(argv=None):
     p.add_argument("--save-states", action="store_true", help="keep the MPS of every grid point")
     p.add_argument("--save-obs", action="store_true",
                    help="store observables and RDMs of every grid point (z2_observables)")
+    p.add_argument("--no-blocks", action="store_true",
+                   help="with --save-obs: do not write the block_col_* files (6 central MPS sites, most of the disk)")
     p.add_argument("--fast", action="store_true", help="structured real DMRG solver (z2_fast_dmrg)")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--device", choices=list(ROOTS), default="marcos")
@@ -229,7 +231,8 @@ def save_obs(d, j, g, R, sector, E, sites, prev, a):
     o = observables(build_model(g, R, sector, a), sites, sector, prev)
     big = {k: o.pop(k) for k in [k for k in o if k.startswith("block_")]}
     head = dict(g=g, R=R, sector=sector, E=E)
-    save_npz(f"{d}/block_col_{j:03d}_g_{g:.6f}.npz", **head, **big)
+    if not a.no_blocks:
+        save_npz(f"{d}/block_col_{j:03d}_g_{g:.6f}.npz", **head, **big)
     save_npz(f"{d}/obs_col_{j:03d}_g_{g:.6f}.npz", **head, block_start=big["block_start"], **o)
 
 
